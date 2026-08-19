@@ -1,8 +1,10 @@
-document.addEventListener("DOMContentLoaded", () => {
+document.addEventListener("DOMContentLoaded", async () => {
   initializeAboutModal();
   initializeSubmitForm();
   initializeSidePanel();
   initializeSearch();
+
+  await loadStoriesFromServer();
 
   try {
     initializeGraph();
@@ -10,6 +12,42 @@ document.addEventListener("DOMContentLoaded", () => {
     console.error("Graph failed to load:", error);
   }
 });
+
+function storyRowToNode(row) {
+  return {
+    id: "story-" + row.id,
+    title: row.title,
+    category: row.category,
+    stories: 1,
+    avgAge: row.age,
+    happinessAfter: row.happiness,
+    description: row.description
+  };
+}
+
+async function loadStoriesFromServer() {
+  try {
+    const response = await fetch("/api/stories");
+
+    if (!response.ok) return;
+
+    const rows = await response.json();
+
+    rows.forEach((row) => {
+      const node = storyRowToNode(row);
+
+      nodes.push(node);
+
+      edges.push({
+        source: row.category.toLowerCase(),
+        target: node.id,
+        strength: 0.7
+      });
+    });
+  } catch (error) {
+    console.error("Could not load saved stories:", error);
+  }
+}
 
 function initializeSearch() {
   const searchInput = document.getElementById("searchInput");
@@ -85,7 +123,7 @@ function initializeSubmitForm() {
     }
   });
 
-  submitForm.addEventListener("submit", (event) => {
+  submitForm.addEventListener("submit", async (event) => {
     event.preventDefault();
 
     const title = document.getElementById("storyTitle").value.trim();
@@ -99,15 +137,37 @@ function initializeSubmitForm() {
       return;
     }
 
-    const newNode = {
-      id: "custom-" + Date.now(),
-      title: title,
-      category: category,
-      stories: 1,
-      avgAge: age,
-      happinessAfter: happiness,
-      description: description
-    };
+    const submitButton = submitForm.querySelector("button[type='submit']");
+    if (submitButton) submitButton.disabled = true;
+
+    let newNode;
+
+    try {
+      const response = await fetch("/api/stories", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title, category, age, happiness, description })
+      });
+
+      if (!response.ok) throw new Error("Save failed with status " + response.status);
+
+      const savedRow = await response.json();
+      newNode = storyRowToNode(savedRow);
+    } catch (error) {
+      console.error("Could not save story, keeping it local only:", error);
+
+      newNode = {
+        id: "local-" + Date.now(),
+        title: title,
+        category: category,
+        stories: 1,
+        avgAge: age,
+        happinessAfter: happiness,
+        description: description
+      };
+    }
+
+    if (submitButton) submitButton.disabled = false;
 
     nodes.push(newNode);
 
@@ -116,8 +176,6 @@ function initializeSubmitForm() {
       target: newNode.id,
       strength: 0.7
     });
-
-    console.log("New story submitted:", newNode);
 
     submitModal.classList.add("hidden");
     submitForm.reset();

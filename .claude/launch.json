@@ -3,9 +3,8 @@
   "configurations": [
     {
       "name": "crossroad-static",
-      "runtimeExecutable": "/usr/bin/python3",
-      "runtimeArgs": ["-m", "http.server", "8734"],
-      "port": 8734
+      "url": "http://localhost:8735",
+      "port": 8735
     }
   ]
 }
