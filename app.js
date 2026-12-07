@@ -3,6 +3,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   initializeSubmitForm();
   initializeSidePanel();
   initializeSearch();
+  openShareFromLink();
 
   // Draw the map right away, then add saved stories when the server answers
   try {
@@ -255,4 +256,16 @@ function openPanel(node) {
   if (relatedList) {
     relatedList.innerHTML = "";
   }
+}
+
+// Links ending in #share (e.g. from the portfolio) open the share form directly
+function openShareFromLink() {
+  const open = () => {
+    if (location.hash !== "#share") return;
+    const submitModal = document.getElementById("submitModal");
+    if (submitModal) submitModal.classList.remove("hidden");
+  };
+
+  open();
+  window.addEventListener("hashchange", open);
 }
