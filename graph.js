@@ -4,11 +4,18 @@
 
 let svg;
 let graphGroup;
+let linkGroup;
+let nodeGroup;
+let labelGroup;
 let linkElements;
 let nodeElements;
 let labelElements;
 let simulation;
 let zoomBehavior;
+
+// The simulation's own copies of the data (D3 adds x/y/vx/vy to these)
+let graphNodes = [];
+let graphEdges = [];
 
 // Category colors
 const categoryColors = {
@@ -21,8 +28,17 @@ const categoryColors = {
   Identity: "#f472b6"
 };
 
+// An edge end can be an id string or, once D3 links it, a node object
+function idOf(end) {
+  return typeof end === "object" && end !== null ? end.id : end;
+}
+
+function viewSize() {
+  return { width: window.innerWidth, height: window.innerHeight };
+}
+
 // ==============================
-// INITIALIZE GRAPH
+// INITIALIZE GRAPH (runs once)
 // ==============================
 
 function initializeGraph() {
@@ -33,34 +49,31 @@ function initializeGraph() {
     return;
   }
 
-  const width = window.innerWidth;
-  const height = window.innerHeight;
-
+  const { width, height } = viewSize();
   svg.attr("viewBox", `0 0 ${width} ${height}`);
 
-  graphGroup = svg.append("g");
-
-  // Glow filter
+  // Glow filter (a tighter filter region means fewer pixels to blur)
   const defs = svg.append("defs");
 
   const glow = defs.append("filter")
     .attr("id", "glow")
-    .attr("height", "300%")
-    .attr("width", "300%")
-    .attr("x", "-100%")
-    .attr("y", "-100%");
+    .attr("height", "220%")
+    .attr("width", "220%")
+    .attr("x", "-60%")
+    .attr("y", "-60%");
 
   glow.append("feGaussianBlur")
     .attr("stdDeviation", "4")
     .attr("result", "coloredBlur");
 
   const merge = glow.append("feMerge");
+  merge.append("feMergeNode").attr("in", "coloredBlur");
+  merge.append("feMergeNode").attr("in", "SourceGraphic");
 
-  merge.append("feMergeNode")
-    .attr("in", "coloredBlur");
-
-  merge.append("feMergeNode")
-    .attr("in", "SourceGraphic");
+  graphGroup = svg.append("g");
+  linkGroup = graphGroup.append("g").attr("class", "links");
+  nodeGroup = graphGroup.append("g").attr("class", "nodes");
+  labelGroup = graphGroup.append("g").attr("class", "labels");
 
   // Zoom / pan
   zoomBehavior = d3.zoom()
@@ -71,43 +84,70 @@ function initializeGraph() {
 
   svg.call(zoomBehavior);
 
-  // Copy data so D3 can safely mutate positions
-  const graphNodes = nodes.map(node => ({ ...node }));
-  const graphEdges = edges.map(edge => ({ ...edge }));
-
-  // Physics simulation
-  simulation = d3.forceSimulation(graphNodes)
+  // Physics simulation (data is attached in updateGraph)
+  simulation = d3.forceSimulation()
     .force(
       "link",
-      d3.forceLink(graphEdges)
+      d3.forceLink()
         .id(d => d.id)
         .distance(d => 180 - d.strength * 70)
         .strength(d => d.strength)
     )
     .force("charge", d3.forceManyBody().strength(-520))
     .force("center", d3.forceCenter(width / 2, height / 2))
-    .force("collision", d3.forceCollide().radius(d => getNodeRadius(d) + 28));
+    .force("collision", d3.forceCollide().radius(d => getNodeRadius(d) + 28))
+    .stop();
 
-  // Draw links
-  linkElements = graphGroup
-    .append("g")
-    .attr("class", "links")
+  simulation.on("tick", renderPositions);
+
+  updateGraph({ warmStart: true });
+
+  window.removeEventListener("resize", onResize);
+  window.addEventListener("resize", onResize);
+}
+
+// ==============================
+// UPDATE GRAPH WITH CURRENT DATA
+// Keeps existing dots where they are and only adds what's new.
+// ==============================
+
+function updateGraph({ warmStart = false } = {}) {
+  if (!simulation) return;
+
+  const { width, height } = viewSize();
+  const previous = new Map(graphNodes.map(n => [n.id, n]));
+
+  graphNodes = nodes.map(node => {
+    const existing = previous.get(node.id);
+    if (existing) return Object.assign(existing, node);
+
+    // New dots start next to their category hub instead of flying in from the middle
+    const hub = previous.get(String(node.category || "").toLowerCase());
+    return {
+      ...node,
+      x: (hub ? hub.x : width / 2) + (Math.random() - 0.5) * 40,
+      y: (hub ? hub.y : height / 2) + (Math.random() - 0.5) * 40
+    };
+  });
+
+  // Skip any edge that points at a dot that doesn't exist (D3 would throw)
+  const ids = new Set(graphNodes.map(n => n.id));
+  graphEdges = edges
+    .map(edge => ({ source: idOf(edge.source), target: idOf(edge.target), strength: edge.strength }))
+    .filter(edge => ids.has(edge.source) && ids.has(edge.target));
+
+  linkElements = linkGroup
     .selectAll("line")
-    .data(graphEdges)
-    .enter()
-    .append("line")
+    .data(graphEdges, d => idOf(d.source) + ">" + idOf(d.target))
+    .join("line")
     .attr("stroke", "#3a3a46")
     .attr("stroke-width", d => 1 + d.strength * 4)
     .attr("stroke-opacity", d => 0.25 + d.strength * 0.45);
 
-  // Draw nodes
-  nodeElements = graphGroup
-    .append("g")
-    .attr("class", "nodes")
+  nodeElements = nodeGroup
     .selectAll("circle")
-    .data(graphNodes)
-    .enter()
-    .append("circle")
+    .data(graphNodes, d => d.id)
+    .join("circle")
     .attr("r", getNodeRadius)
     .attr("fill", d => categoryColors[d.category] || "#ffffff")
     .attr("stroke", "#ffffff")
@@ -115,16 +155,18 @@ function initializeGraph() {
     .attr("opacity", 0.95)
     .attr("filter", "url(#glow)")
     .style("cursor", "pointer")
+    .on("mouseover", (event, d) => highlightNeighborhood(d.id))
+    .on("mouseout", () => resetGraphHighlight())
+    .on("click", (event, d) => {
+      openPanel(d);
+      focusNode(d.id);
+    })
     .call(drag(simulation));
 
-  // Draw labels
-  labelElements = graphGroup
-    .append("g")
-    .attr("class", "labels")
+  labelElements = labelGroup
     .selectAll("text")
-    .data(graphNodes)
-    .enter()
-    .append("text")
+    .data(graphNodes, d => d.id)
+    .join("text")
     .text(d => d.title)
     .attr("fill", "#f5f5f7")
     .attr("font-size", d => d.category === "Core" ? "15px" : "12px")
@@ -133,38 +175,37 @@ function initializeGraph() {
     .attr("pointer-events", "none")
     .attr("opacity", 0.9);
 
-  // Interactions
+  simulation.nodes(graphNodes);
+  simulation.force("link").links(graphEdges);
+
+  if (warmStart) {
+    // Settle the layout before the first paint, so the map appears
+    // already arranged instead of bouncing around for a few seconds
+    simulation.alpha(1);
+    for (let i = 0; i < 160; i++) simulation.tick();
+    renderPositions();
+    simulation.alpha(0.05).restart();
+  } else {
+    simulation.alpha(0.35).restart();
+  }
+}
+
+function renderPositions() {
+  if (!linkElements || !nodeElements || !labelElements) return;
+
+  linkElements
+    .attr("x1", d => d.source.x)
+    .attr("y1", d => d.source.y)
+    .attr("x2", d => d.target.x)
+    .attr("y2", d => d.target.y);
+
   nodeElements
-    .on("mouseover", (event, d) => {
-      highlightNeighborhood(d.id);
-    })
-    .on("mouseout", () => {
-      resetGraphHighlight();
-    })
-    .on("click", (event, d) => {
-      openPanel(d);
-      focusNode(d.id);
-    });
+    .attr("cx", d => d.x)
+    .attr("cy", d => d.y);
 
-  // Update graph positions
-  simulation.on("tick", () => {
-    linkElements
-      .attr("x1", d => d.source.x)
-      .attr("y1", d => d.source.y)
-      .attr("x2", d => d.target.x)
-      .attr("y2", d => d.target.y);
-
-    nodeElements
-      .attr("cx", d => d.x)
-      .attr("cy", d => d.y);
-
-    labelElements
-      .attr("x", d => d.x)
-      .attr("y", d => d.y + getNodeRadius(d) + 18);
-  });
-
-  window.removeEventListener("resize", resizeGraph);
-  window.addEventListener("resize", resizeGraph);
+  labelElements
+    .attr("x", d => d.x)
+    .attr("y", d => d.y + getNodeRadius(d) + 18);
 }
 
 // ==============================
@@ -187,16 +228,11 @@ function getConnectedNodeIds(nodeId) {
   const connected = new Set([nodeId]);
 
   edges.forEach(edge => {
-    const sourceId = typeof edge.source === "object" ? edge.source.id : edge.source;
-    const targetId = typeof edge.target === "object" ? edge.target.id : edge.target;
+    const sourceId = idOf(edge.source);
+    const targetId = idOf(edge.target);
 
-    if (sourceId === nodeId) {
-      connected.add(targetId);
-    }
-
-    if (targetId === nodeId) {
-      connected.add(sourceId);
-    }
+    if (sourceId === nodeId) connected.add(targetId);
+    if (targetId === nodeId) connected.add(sourceId);
   });
 
   return connected;
@@ -220,18 +256,10 @@ function highlightNeighborhood(nodeId) {
   linkElements
     .transition()
     .duration(180)
-    .attr("stroke-opacity", d => {
-      const sourceId = typeof d.source === "object" ? d.source.id : d.source;
-      const targetId = typeof d.target === "object" ? d.target.id : d.target;
-
-      return sourceId === nodeId || targetId === nodeId ? 0.9 : 0.05;
-    })
-    .attr("stroke", d => {
-      const sourceId = typeof d.source === "object" ? d.source.id : d.source;
-      const targetId = typeof d.target === "object" ? d.target.id : d.target;
-
-      return sourceId === nodeId || targetId === nodeId ? "#ffffff" : "#3a3a46";
-    });
+    .attr("stroke-opacity", d =>
+      idOf(d.source) === nodeId || idOf(d.target) === nodeId ? 0.9 : 0.05)
+    .attr("stroke", d =>
+      idOf(d.source) === nodeId || idOf(d.target) === nodeId ? "#ffffff" : "#3a3a46");
 }
 
 // ==============================
@@ -265,16 +293,13 @@ function resetGraphHighlight() {
 function focusNode(nodeId) {
   if (!nodeElements || !zoomBehavior || !svg) return;
 
-  const selectedNode = nodeElements
-    .data()
-    .find(node => node.id === nodeId);
+  const selectedNode = graphNodes.find(node => node.id === nodeId);
 
   if (!selectedNode || selectedNode.x === undefined || selectedNode.y === undefined) {
     return;
   }
 
-  const width = window.innerWidth;
-  const height = window.innerHeight;
+  const { width, height } = viewSize();
   const scale = 1.35;
 
   const transform = d3.zoomIdentity
@@ -328,20 +353,26 @@ function drag(simulation) {
 }
 
 // ==============================
-// RESIZE
+// RESIZE (waits until resizing stops)
 // ==============================
+
+let resizeTimer;
+
+function onResize() {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(resizeGraph, 150);
+}
 
 function resizeGraph() {
   if (!svg || !simulation) return;
 
-  const width = window.innerWidth;
-  const height = window.innerHeight;
+  const { width, height } = viewSize();
 
   svg.attr("viewBox", `0 0 ${width} ${height}`);
 
   simulation
     .force("center", d3.forceCenter(width / 2, height / 2))
-    .alpha(0.4)
+    .alpha(0.3)
     .restart();
 }
 
@@ -350,19 +381,10 @@ function resizeGraph() {
 // ==============================
 
 function redrawGraph() {
-  if (simulation) {
-    simulation.stop();
+  if (!simulation) {
+    initializeGraph();
+    return;
   }
 
-  d3.select("#graph").selectAll("*").remove();
-
-  svg = null;
-  graphGroup = null;
-  linkElements = null;
-  nodeElements = null;
-  labelElements = null;
-  simulation = null;
-  zoomBehavior = null;
-
-  initializeGraph();
+  updateGraph();
 }

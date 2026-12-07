@@ -4,12 +4,17 @@ document.addEventListener("DOMContentLoaded", async () => {
   initializeSidePanel();
   initializeSearch();
 
-  await loadStoriesFromServer();
-
+  // Draw the map right away, then add saved stories when the server answers
   try {
     initializeGraph();
   } catch (error) {
     console.error("Graph failed to load:", error);
+  }
+
+  const added = await loadStoriesFromServer();
+
+  if (added > 0 && typeof updateGraph === "function") {
+    updateGraph();
   }
 });
 
@@ -26,17 +31,28 @@ function storyRowToNode(row) {
 }
 
 async function loadStoriesFromServer() {
-  try {
-    const response = await fetch("/api/stories");
+  // Give up after 6 seconds so a slow server never holds the page hostage
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6000);
+  let added = 0;
 
-    if (!response.ok) return;
+  try {
+    const response = await fetch("/api/stories", { signal: controller.signal });
+
+    if (!response.ok) return 0;
 
     const rows = await response.json();
+    const existing = new Set(nodes.map((n) => n.id));
 
     rows.forEach((row) => {
+      if (!row || !row.category) return;
+
       const node = storyRowToNode(row);
+      if (existing.has(node.id)) return;
 
       nodes.push(node);
+      existing.add(node.id);
+      added++;
 
       edges.push({
         source: row.category.toLowerCase(),
@@ -46,7 +62,11 @@ async function loadStoriesFromServer() {
     });
   } catch (error) {
     console.error("Could not load saved stories:", error);
+  } finally {
+    clearTimeout(timer);
   }
+
+  return added;
 }
 
 function initializeSearch() {
@@ -54,28 +74,38 @@ function initializeSearch() {
 
   if (!searchInput) return;
 
+  let searchTimer;
+  let lastMatchId = null;
+
+  // Wait until typing pauses, and only move the camera when the match changes
   searchInput.addEventListener("input", (event) => {
-    const searchTerm = event.target.value.toLowerCase().trim();
+    clearTimeout(searchTimer);
 
-    if (searchTerm === "") {
-      if (typeof resetGraphHighlight === "function") {
-        resetGraphHighlight();
+    searchTimer = setTimeout(() => {
+      const searchTerm = event.target.value.toLowerCase().trim();
+
+      if (searchTerm === "") {
+        lastMatchId = null;
+        if (typeof resetGraphHighlight === "function") {
+          resetGraphHighlight();
+        }
+        return;
       }
-      return;
-    }
 
-    const matchedNode = nodes.find((node) =>
-      node.title.toLowerCase().includes(searchTerm) ||
-      node.category.toLowerCase().includes(searchTerm)
-    );
+      const matchedNode = nodes.find((node) =>
+        node.title.toLowerCase().includes(searchTerm) ||
+        node.category.toLowerCase().includes(searchTerm)
+      );
 
-    if (matchedNode) {
-      openPanel(matchedNode);
+      if (matchedNode && matchedNode.id !== lastMatchId) {
+        lastMatchId = matchedNode.id;
+        openPanel(matchedNode);
 
-      if (typeof focusNode === "function") {
-        focusNode(matchedNode.id);
+        if (typeof focusNode === "function") {
+          focusNode(matchedNode.id);
+        }
       }
-    }
+    }, 180);
   });
 }
 
@@ -110,6 +140,8 @@ function initializeSubmitForm() {
   if (!submitBtn || !submitModal || !closeSubmit || !submitForm) return;
 
   submitBtn.addEventListener("click", () => {
+    const sidePanel = document.getElementById("sidePanel");
+    if (sidePanel) sidePanel.classList.remove("open");
     submitModal.classList.remove("hidden");
   });
 
@@ -190,7 +222,7 @@ function initializeSubmitForm() {
       if (typeof focusNode === "function") {
         focusNode(newNode.id);
       }
-    }, 500);
+    }, 300);
   });
 }
 
